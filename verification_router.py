@@ -842,6 +842,64 @@ def _looks_like_an_invoice(payload: Dict[str, Any]):
     return False, f"no amount anywhere, and {detail}"
 
 
+def _invoice_warnings(payload: Dict[str, Any], vendor: Optional[Dict[str, Any]]):
+    """
+    Things wrong with an invoice that a person should see before approving it.
+
+    Not blockers - the invoice is still processed and still appears in the
+    queue. These are the fields whose absence is only noticed later, when the
+    payment is short or the vendor re-issues:
+
+    ElproDigital billed 45,000 with no GST, then sent a corrected invoice for
+    53,100 under the same number. The correction arrived as a possible
+    duplicate and someone had to work out which was right. Flagging the first
+    one on arrival turns that into a question asked on day one.
+    """
+    warnings = []
+
+    if not _has_invoice_number(payload):
+        warnings.append({
+            "code": "no_invoice_number",
+            "label": "No invoice number",
+            "detail": "Nothing to match this against if it arrives again.",
+        })
+
+    if not _norm_amount(payload.get("total_amount")):
+        warnings.append({
+            "code": "no_amount",
+            "label": "No amount",
+            "detail": "Cannot be paid or booked until someone fills it in.",
+        })
+
+    if not _parse_invoice_date(payload.get("invoice_date")):
+        warnings.append({
+            "code": "no_invoice_date",
+            "label": "No invoice date",
+            "detail": "The due date falls back to the next payment cycle.",
+        })
+
+    # GST missing from a vendor who charges it.
+    #
+    # Only flagged when the vendor is registered: an individual billing under
+    # a PAN has no GST to charge, and warning on every one of those would make
+    # the flag worth ignoring. A registered vendor can also bill without GST
+    # legitimately - exempt supplies, reverse charge, composition scheme - so
+    # this asks a question rather than asserting an error.
+    gstin = _usable_vendor_gstin(payload.get("vendor_gstin")) or (vendor or {}).get("gstin")
+    if gstin and not _invoice_tax(payload):
+        warnings.append({
+            "code": "no_gst",
+            "label": "No GST",
+            "detail": (
+                f"The vendor is registered ({gstin}) but the invoice charges no "
+                f"GST. If that is wrong, ask for a corrected invoice now - a "
+                f"re-issue later arrives as a possible duplicate."
+            ),
+        })
+
+    return warnings
+
+
 async def _record_skipped_document(payload: Dict[str, Any], reason: str,
                                    pdf_filename: Optional[str],
                                    gmail_message_id: Optional[str]):
@@ -1139,7 +1197,19 @@ async def ingest_invoice(payload: Dict[str, Any], response: Response):
     expected_payment_date = await _compute_expected_payment_date(payload)
 
     # Does this invoice ask to be paid into the account we have on file?
-    bank_check = await _check_bank_details(payload, await _find_vendor_doc(payload))
+    vendor_doc = await _find_vendor_doc(payload)
+    bank_check = await _check_bank_details(payload, vendor_doc)
+
+    # Fields whose absence only gets noticed later, when the payment is short
+    # or the vendor re-issues. Surfaced on the row so the question is asked
+    # while the invoice is still being reviewed.
+    data_warnings = _invoice_warnings(payload, vendor_doc)
+    if data_warnings:
+        logger.info(
+            "Invoice %s from %r has %s",
+            payload.get("invoice_number") or "(no number)", payload.get("vendor_name"),
+            ", ".join(w["label"] for w in data_warnings),
+        )
 
     # A dedupe_key match on its own means same vendor, same invoice number, same
     # financial year - but a different amount or date. That is either a resend
@@ -1184,6 +1254,7 @@ async def ingest_invoice(payload: Dict[str, Any], response: Response):
         "invoice_date_corrected": date_correction,
         # None when the invoice carries no bank details, which is most of them.
         "bank_check": bank_check,
+        "data_warnings": data_warnings,
         "created_at": datetime.utcnow(),
         "updated_at": datetime.utcnow()
     }

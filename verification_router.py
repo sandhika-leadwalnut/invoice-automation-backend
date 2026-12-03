@@ -1030,6 +1030,47 @@ async def resolve_vendor_zoho_contact(payload: Dict[str, Any]) -> bool:
         except Exception as e:
             logger.error(f"Error checking vendor for name {vendor_name} in DB: {e}")
 
+    # 3b. Same, but tolerating punctuation and consulting aliases.
+    #
+    # An unregistered vendor has no GSTIN, so the name is the ONLY thing left
+    # to match on - and the spellings rarely agree. Zoho has "Md Faizan
+    # Ansari", his invoices say "Md. Faizan Ansari"; Zoho has "Sana Parween
+    # (Kaiser)", her invoices say "S. Parween". The exact match above fails on
+    # both, and the GSTIN step cannot save them the way it does for a
+    # registered vendor.
+    #
+    # The payment sheet already solved this with _match_vendor_by_name. This
+    # is the same lookup, so a recorded alias now fixes the Zoho push too and
+    # not just the bank row. Still exact after normalising, still refuses on
+    # two candidates: the result decides which vendor a bill is booked to.
+    if vendor_name:
+        try:
+            target = _norm_vendor_name(vendor_name)
+            if len(target) >= 5:
+                candidates = await vendors_col.find(
+                    {"zoho_contact_id": {"$exists": True, "$ne": None}},
+                    # aliases MUST be projected, or every vendor looks as
+                    # though it has none and this step silently does nothing.
+                    {"vendor_name": 1, "aliases": 1, "vendor_id": 1,
+                     "zoho_contact_id": 1, "ledger_id": 1},
+                ).to_list(None)
+                hits = [
+                    v for v in candidates
+                    if any(_norm_vendor_name(n) == target
+                           for n in [v.get("vendor_name")] + list(v.get("aliases") or []))
+                ]
+                if len(hits) == 1:
+                    apply_vendor_data(hits[0])
+                    return True
+                if len(hits) > 1:
+                    logger.error(
+                        f"{vendor_name!r} matches {len(hits)} vendor records "
+                        f"({', '.join(str(v.get('vendor_name')) for v in hits)}). "
+                        f"Refusing to guess - fix the aliases."
+                    )
+        except Exception as e:
+            logger.error(f"Error matching vendor name {vendor_name} by alias: {e}")
+
     # 4. Fallback to Zoho API by GSTIN
     if gstin:
         try:

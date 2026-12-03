@@ -241,6 +241,14 @@ class ZohoBooksClient:
         gst_treatment = contact_data.get("gst_treatment") if contact_data else ""
         is_unregistered = gst_treatment in ["business_unregistered", "business_none"]
 
+        # A composition dealer pays GST out of their own turnover and cannot
+        # charge it on an invoice, so there is no input credit to claim and
+        # Zoho refuses tax, tax exemption and reverse charge alike:
+        # "Tax or Tax Exemption or Reverse charge cannot be applied for
+        # 'Registered Business - Composition'". The NON-GST fallback below is
+        # exactly what triggers it. Send no tax fields at all for these.
+        is_composition = "composition" in (gst_treatment or "")
+
         line_items = []
         for item in bill_request.line_items:
             rate = item.unit_price
@@ -265,7 +273,9 @@ class ZohoBooksClient:
                 sanitized_hsn = "".join(filter(str.isdigit, str(item.hsn_sac)))
                 if sanitized_hsn:
                     line_payload["hsn_or_sac"] = sanitized_hsn[:8]
-            if item.tax_id:
+            if is_composition:
+                pass                        # see is_composition above
+            elif item.tax_id:
                 line_payload["tax_id"] = item.tax_id
             elif item.tax_exemption_code:
                 line_payload["tax_exemption_code"] = item.tax_exemption_code

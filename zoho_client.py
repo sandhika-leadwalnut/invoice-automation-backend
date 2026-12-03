@@ -30,6 +30,18 @@ def _norm_gstin(value: Any) -> str:
     return re.sub(r"[^A-Z0-9]", "", str(value or "").upper())
 
 
+# 2 digits, 5 letters, 4 digits, a letter, then 3 more. A PAN is 10 characters
+# and matches none of it. The two share one field, so an unregistered vendor's
+# PAN arrives where a GSTIN is expected - and Zoho's /contacts search rejects
+# anything that is not GSTIN-shaped with "Invalid value passed for gst_no",
+# which is what Faizan, Sana and Kaiser all hit.
+GSTIN_PATTERN = re.compile(r"^[0-9]{2}[A-Z]{5}[0-9]{4}[A-Z][0-9A-Z]{3}$")
+
+
+def is_gstin(value: Any) -> bool:
+    return bool(GSTIN_PATTERN.match(_norm_gstin(value)))
+
+
 def as_zoho_date(value: Any) -> Any:
     """yyyy-MM-dd for Zoho, or the value untouched if it cannot be read."""
     if value is None:
@@ -168,6 +180,16 @@ class ZohoBooksClient:
         if not gstin:
             return None
             
+        if not is_gstin(gstin):
+            # Zoho answers a non-GSTIN here with a 400, which surfaced in the
+            # portal as "Invalid value passed for gst_no" and told nobody which
+            # vendor or why.
+            raise Exception(
+                f"{gstin!r} is not a GSTIN, so no vendor can be looked up by it. "
+                f"An unregistered vendor has a PAN and no GSTIN: set their Zoho "
+                f"contact on the vendor record, then accept the invoice again."
+            )
+
         params = {"gst_no": gstin, "contact_type": "vendor"}
         data = await self._request("GET", "/contacts", params=params)
         contacts = data.get("contacts", [])

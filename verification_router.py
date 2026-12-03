@@ -842,6 +842,17 @@ def _looks_like_an_invoice(payload: Dict[str, Any]):
     return False, f"no amount anywhere, and {detail}"
 
 
+# 2 digits, 5 letters, 4 digits, a letter, then 3 more. A PAN is 10 characters
+# and matches none of it, which matters because the two end up in the same
+# field: an unregistered vendor has a PAN and no GSTIN, and when that PAN is
+# read as a GSTIN they look registered when they are not.
+GSTIN_PATTERN = re.compile(r"^[0-9]{2}[A-Z]{5}[0-9]{4}[A-Z][0-9A-Z]{3}$")
+
+
+def _is_gstin(value: Any) -> bool:
+    return bool(GSTIN_PATTERN.match(re.sub(r"[^A-Z0-9]", "", str(value or "").upper())))
+
+
 def _invoice_warnings(payload: Dict[str, Any], vendor: Optional[Dict[str, Any]]):
     """
     Things wrong with an invoice that a person should see before approving it.
@@ -885,7 +896,12 @@ def _invoice_warnings(payload: Dict[str, Any], vendor: Optional[Dict[str, Any]])
     # the flag worth ignoring. A registered vendor can also bill without GST
     # legitimately - exempt supplies, reverse charge, composition scheme - so
     # this asks a question rather than asserting an error.
-    gstin = _usable_vendor_gstin(payload.get("vendor_gstin")) or (vendor or {}).get("gstin")
+    # Must be a real 15-character GSTIN. Faizan, Sana and Kaiser are all
+    # unregistered and bill under a PAN, and the PAN lands in this same field -
+    # so without the format check all three were flagged "No GST" for charging
+    # no GST they are not allowed to charge.
+    candidate = payload.get("vendor_gstin") or (vendor or {}).get("gstin")
+    gstin = _usable_vendor_gstin(candidate) if _is_gstin(candidate) else None
     if gstin and not _invoice_tax(payload):
         warnings.append({
             "code": "no_gst",

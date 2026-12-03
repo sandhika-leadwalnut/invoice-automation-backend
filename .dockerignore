@@ -51,6 +51,7 @@ remove_vendor.py
 list_zoho.py
 suggest_vendor_aliases.py
 diagnose_payment_sheet.py
+diagnose_gst_no.py
 explain_sheet_amount.py
 reconcile_metrics.py
 purge_test_data.py

@@ -294,6 +294,17 @@ class ZohoBooksClient:
             "line_items": line_items,
         }
 
+        if is_unregistered:
+            # An unregistered vendor cannot charge GST, so under RCM the
+            # liability is ours and the bill has to say so. Zoho refuses it
+            # otherwise: "Reverse charge should be applied on import of
+            # services or purchases from unregistered vendors."
+            #
+            # This is also the only way tax attaches to such a bill at all -
+            # there is no tax on the invoice to carry over, which is why the
+            # tax fields above are left off for these vendors.
+            payload["is_reverse_charge_applied"] = True
+
         data = await self._request("POST", "/bills", json_data=payload)
         return data.get("bill", {})
 

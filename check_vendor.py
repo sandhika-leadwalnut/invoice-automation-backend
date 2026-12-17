@@ -53,6 +53,28 @@ async def main():
             print("        similar names present:")
             for d in near:
                 print(f"          - {d.get('vendor_name')!r}")
+
+        # A vendor onboarded from the master sheet is matched to Zoho by GSTIN,
+        # so it can be stored under Zoho's spelling rather than the sheet's -
+        # and then no name lookup finds it. Checking the GSTIN is what tells
+        # "not in the database" apart from "there under another name", which
+        # decides whether to add the vendor or to set its terms.
+        if args.gstin:
+            by_gstin = await vendors.find_one({"gstin": args.gstin.strip().upper()})
+            print(f"\n--- Lookup by GSTIN ({args.gstin}) ---")
+            if by_gstin:
+                print(f"{WARN} the vendor IS in the database, under the name "
+                      f"{by_gstin.get('vendor_name')!r}.")
+                print(f"        Use that exact name with set_vendor_terms.py, or add "
+                      f"{args.vendor_name!r}")
+                print(f"        as an alias: python set_vendor_alias.py "
+                      f"\"{by_gstin.get('vendor_name')}\" --add \"{args.vendor_name}\"")
+            else:
+                print(f"{BAD} no document with this GSTIN either - the vendor is genuinely "
+                      f"absent.")
+        else:
+            print("\n   Pass --gstin to check whether it is stored under a different name.")
+
         client.close()
         raise SystemExit(1)
 
@@ -69,6 +91,15 @@ async def main():
     for f in REQUIRED_STR_FIELDS:
         v = doc.get(f)
         if v is None or v == "":
+            # ledger_pending means somebody deliberately added this vendor
+            # before the ledger was decided. Reporting that as a failure
+            # teaches people to ignore the failures.
+            if f == "ledger_id" and doc.get("ledger_pending"):
+                print(f"{WARN} {f}: not set yet (ledger_pending). Invoices will match "
+                      f"and pay correctly,")
+                print(f"        but set it before accepting one: python "
+                      f"set_vendor_ledger.py \"{doc.get('vendor_name')}\" --ledger \"<name>\" --apply")
+                continue
             print(f"{BAD} {f}: missing")
             ok = False
         elif not isinstance(v, str):

@@ -71,6 +71,9 @@ async def main():
                          "except the Zoho push works; see the warning it prints.")
     ap.add_argument("--gstin", default=None)
     ap.add_argument("--pan", default=None)
+    ap.add_argument("--no-tax-id", action="store_true",
+                    help="add the vendor before their GSTIN or PAN is known. The payment "
+                         "sheet works; invoice matching falls back to the name.")
     ap.add_argument("--bank", default=None)
     ap.add_argument("--ifsc", default=None)
     ap.add_argument("--account", default=None, help="quote it, to keep leading zeros")
@@ -105,8 +108,14 @@ async def main():
     if pan and not PAN_PATTERN.match(pan):
         print(f"!! {pan!r} is not a valid PAN (10 characters).")
         return
-    if not gstin and not pan:
+    if not gstin and not pan and not args.no_tax_id:
         print("!! Give --gstin or --pan. Without one, invoices cannot be matched to this vendor.")
+        print("   If the number is not known yet and the vendor needs paying now, use")
+        print("   --no-tax-id. Better that than a placeholder: a wrong GSTIN is worse")
+        print("   than none, because it matches the wrong vendor's bank account.")
+        return
+    if args.no_tax_id and (gstin or pan):
+        print("!! Give --no-tax-id or a number, not both.")
         return
 
     ifsc = None
@@ -184,6 +193,11 @@ async def main():
         doc["ledger_pending"] = True
     if pan:
         doc["pan"] = pan
+    if args.no_tax_id:
+        # Recorded so the gap is queryable, exactly like ledger_pending. A
+        # vendor with no tax id can only ever be matched by name, which is
+        # fine for a payment sheet and not fine for a Zoho push.
+        doc["tax_id_pending"] = True
     if args.credit_days is not None:
         doc["credit_days"] = args.credit_days
     if args.tds is not None:
@@ -208,6 +222,16 @@ async def main():
         print(f"     python set_vendor_ledger.py \"{args.name}\" --ledger \"<name>\" --apply")
         print("   Find vendors in this state with: { ledger_pending: true }")
 
+    if args.no_tax_id:
+        print("\n   NO GSTIN OR PAN. This vendor can only be matched by name, so the")
+        print("   payment sheet will find their bank details but an invoice carrying")
+        print("   a different spelling will not. Get the number from Finance and set")
+        print("   it before accepting an invoice from them. No script writes a GSTIN")
+        print("   onto an existing record today - set_vendor_terms.py refuses identity")
+        print("   fields on purpose - so this one needs updating by hand, or by")
+        print("   deleting the record and adding it again with --gstin.")
+        print("   Find vendors in this state with: { tax_id_pending: true }")
+
     if not args.apply:
         print("\nDry run. Nothing written. Re-run with --apply.")
         return
@@ -219,9 +243,12 @@ async def main():
         backup = LEDGER_WORKBOOK.replace(".xlsx", f"_backup_{datetime.now():%Y%m%d_%H%M%S}.xlsx")
         shutil.copy2(LEDGER_WORKBOOK, backup)
         wb = openpyxl.load_workbook(LEDGER_WORKBOOK)
+        # A --no-ledger vendor has neither field. The row is still written, so
+        # the sheet lists every vendor rather than quietly omitting the ones
+        # that most need attention - and PENDING is visible at a glance.
         wb["Sheet1"].append([
-            args.name, doc["ledger_name"], vendor_id,
-            doc["zoho_contact_id"], gstin, doc["ledger_id"],
+            args.name, doc.get("ledger_name", "PENDING"), vendor_id,
+            doc["zoho_contact_id"], gstin, doc.get("ledger_id", ""),
         ])
         wb.save(LEDGER_WORKBOOK)
         print("appended a row to Vendor-Ledgers.xlsx (backed up first)")

@@ -239,7 +239,14 @@ class ZohoBooksClient:
             
         contact_data = await self.get_contact(vendor_id)
         gst_treatment = contact_data.get("gst_treatment") if contact_data else ""
-        is_unregistered = gst_treatment in ["business_unregistered", "business_none"]
+        # Zoho's own words: "Reverse charge should be applied on import of
+        # services or purchases from unregistered vendors." Both halves of
+        # that sentence matter - GitHub, Slack, Fatjoe and the other overseas
+        # contacts are imports of services and need the same treatment as an
+        # unregistered vendor, even though they are not unregistered.
+        is_unregistered = gst_treatment in [
+            "business_unregistered", "business_none", "consumer", "overseas",
+        ]
 
         # A composition dealer pays GST out of their own turnover and cannot
         # charge it on an invoice, so there is no input credit to claim and
@@ -287,6 +294,30 @@ class ZohoBooksClient:
                 
             line_items.append(line_payload)
             
+        # The invoice charges GST, but no line is carrying it.
+        #
+        # The NON-GST fallback above is for a genuinely untaxed bill. When the
+        # invoice itself shows tax and the reviewer has not set a tax_id - the
+        # rate typed into the description instead of the TAX ID column, say -
+        # that fallback books the bill at zero GST and reports success. The
+        # Reimagineering bill RSPL/D/26-27/001 went to Zoho as 54,000 with no
+        # tax at all that way, and nothing said so.
+        #
+        # Silently under-booking input credit is worse than refusing, so refuse.
+        invoice_tax = sum(
+            float(getattr(bill_request, f, None) or 0)
+            for f in ("cgst", "sgst", "igst")
+        ) or float(getattr(bill_request, "tax_total", None) or 0)
+
+        if (invoice_tax > 0 and not is_composition and not is_unregistered
+                and not any("tax_id" in li for li in line_items)):
+            raise Exception(
+                f"This invoice charges {invoice_tax:,.2f} in GST but no line item has a "
+                f"tax selected, so Zoho would record the bill with none. Set the rate in "
+                f"the TAX ID column - 'Apply GST to all rows' sets every line at once - "
+                f"then accept it again."
+            )
+
         payload = {
             "vendor_id": vendor_id,
             "date": as_zoho_date(bill_request.invoice_date),
